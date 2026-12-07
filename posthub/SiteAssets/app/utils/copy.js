@@ -52,7 +52,7 @@ export const PAGE_DESCRIPTIONS = {
   internalDelivery: 'Scan mail being collected and confirm pickup with a smart card.',
   internalSearch: 'Find any mail by tracking number, person, status, office or date.',
   reprintLabels: 'Reprint a damaged or unreadable QR label.',
-  reroute: 'Send mail to a different office or back to the sender. A reason is required.',
+  reroute: 'Send mail to a different office. A reason is required.',
 
   // External Mail steps (hub card = page subtitle)
   externalSearch: `Find external mail by tracking number, ${CARRIER_NUMBER}, person, status or office.`,
@@ -97,7 +97,6 @@ export const TOOLTIPS = {
 
   reroute: {
     reason: (max) => `Why it is being rerouted, e.g. "Recipient moved to TOR". Shown in the mail's history. Max ${max} characters.`,
-    returnToSender: "Sets the destination to the sender's office.",
   },
 
   detailPanel: {
@@ -136,18 +135,36 @@ export const TOOLTIPS = {
   },
 
   // Definitions mirror reports/utils/report-stats.js; update both together.
+  // Each metric has ONE definition, shown on its KPI tile and its table column,
+  // so it is worded to read correctly for a single office and for all offices.
   reports: {
-    sentInternal: 'Mail registered this month and dropped off at a facilities desk (Pending excluded).',
-    received: 'Mail that reached its destination office (Arrived or Delivered).',
-    deliveredInternal: 'Mail registered this month that has been collected (Delivered).',
-    deliveredExternal: 'Tracked items collected so far. Logged mail has no status.',
-    deliveredPctInternal: 'Delivered as a share of Sent.',
-    deliveredPctExternal: 'Delivered items as a share of tracked items. Logged mail has no status.',
-    avgDeliveryTime: 'Average time from first In Transit scan to delivery. Only delivered mail counts.',
-    incomingExternal: 'Tracked collection items plus logged quantities received from outside.',
-    outgoing: 'Logged items sent outside the company.',
-    delta: 'Change vs previous month. pp = percentage points.',
-    officeFilter: 'Includes mail sent from or delivered to this office.',
-    flowMatrix: "Rows: origin office. Columns: destination office. Origin is the first office in the mail's history.",
+    // Internal mail: everything covers mail dispatched in the month. Dispatch =
+    // the first scan after registration, at the drop-off office.
+    sentInternal: 'Mail dispatched in the month, counted at the office where it was dropped off. Dispatch is the first scan after registration (Dispatched On in Excel).',
+    receivedInternal: 'Mail dispatched in the month that has reached its destination office (Arrived or Delivered), counted at that office.',
+    deliveredInternal: 'Mail dispatched in the month that the recipient has collected, counted at the destination office.',
+    deliveredPctInternal: 'Delivered as a share of all mail addressed to the office, including mail still in transit. For all offices together this is Delivered divided by Sent.',
+    avgDeliveryTimeInternal: 'Average time from dispatch to collection by the recipient, counted at the destination office. Only delivered mail counts.',
+
+    // External mail, in items: tracked collections registered in the month and
+    // logged mail logged in it.
+    incomingExternal: 'Items received from outside the company: every item of a tracked collection plus logged quantities. Counted at the office the mail is for.',
+    outgoing: 'Items sent outside the company (logged mail), counted at the sending office.',
+    trackedExternal: 'Incoming items registered in a tracked collection, with a QR label. Only tracked mail has a status.',
+    deliveredExternal: 'Tracked items the recipient has collected. Logged mail has no status, so it is not included.',
+    deliveredPctExternal: 'Delivered as a share of tracked items. Logged mail has no status, so it is not included.',
+    avgDeliveryTimeExternal: 'Average time from registration to collection by the recipient. Tracked mail only; only delivered mail counts.',
+
+    // Filters and chart cards
+    officeFilter: 'Charts and table include all mail sent from or addressed to this office. The figures at the top count this office only.',
+    flowMatrix: 'Rows: origin office, where the mail was dropped off. Columns: destination office. Totals include mail still in transit.',
+    volumeInternal: 'Sent: mail dispatched from the office. Received: mail addressed to the office that has arrived there.',
+    volumeExternal: 'Incoming: tracked and logged items, at the office the mail is for. Outgoing: logged items, at the sending office.',
+    weekly: 'Weeks are fixed blocks of the month (days 1-7, 8-14, 15-21, 22-28, 29 to month end), so the last point covers only 1 to 3 days.',
+    categoryCounting: 'Incoming and outgoing items. Each tracked item counts once; logged rows count by their quantity.',
+    statusInternal: 'Status today of the mail dispatched in the month, not its status at month end. With an office selected: mail addressed to that office.',
+    statusExternal: 'Status today of the tracked items registered in the month. Logged mail has no status.',
+    indicatorsInternal: 'Sent is counted at the origin office, every other column at the destination office. The Total row adds up all offices.',
+    indicatorsExternal: 'Each item counts at one office: the office it is for (incoming) or sent from (outgoing). The Total row adds up all offices.',
   },
 }

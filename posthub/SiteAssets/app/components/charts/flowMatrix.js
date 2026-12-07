@@ -15,9 +15,14 @@
  * @param {{ corner?: string, rowTotal?: string, colTotal?: string, cell?: string }} [args.labels]
  *   Corner caption, row-total header, column-total row caption, tooltip connector.
  */
+// Default (origin -> destination) captions. Column totals count all mail
+// addressed to an office, in transit included, so they are "Total", not
+// "Received" (Received = Arrived or Delivered everywhere else in reports).
+export const FLOW_MATRIX_LABELS = { corner: 'From \\ To', rowTotal: 'Sent', colTotal: 'Total', cell: 'to' }
+
 export function createFlowMatrix({ container, labelFormatter = (b) => b, rowLabelFormatter, labels = {} }) {
   const rowLabel = rowLabelFormatter || labelFormatter
-  const text = { corner: 'From \\ To', rowTotal: 'Sent', colTotal: 'Received', cell: 'to', ...labels }
+  const text = { ...FLOW_MATRIX_LABELS, ...labels }
   function clear() { container.innerHTML = '' }
 
   // rgba tint from the brand green (#00965d) scaled by intensity 0..1

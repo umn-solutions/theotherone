@@ -64,28 +64,6 @@
   margin: 0;
 }
 
-/* Period-over-period delta chip */
-.posthub__kpi-card__delta {
-  font-size: var(--font-size-100);
-  font-weight: var(--font-weight-semibold);
-  font-variant-numeric: tabular-nums;
-  padding: 0.0625rem var(--space-xs);
-  border-radius: var(--radius-sm);
-  white-space: nowrap;
-}
-.posthub__kpi-card__delta--positive {
-  color: var(--color-success-fg);
-  background: var(--color-success-bg);
-}
-.posthub__kpi-card__delta--negative {
-  color: var(--color-danger-fg);
-  background: var(--color-danger-bg);
-}
-.posthub__kpi-card__delta--neutral {
-  color: var(--color-fg-secondary);
-  background: var(--color-bg-secondary);
-}
-
 /* Status-tinted variants (icon chip + value) */
 .posthub__kpi-card--pending     .posthub__kpi-card__value { color: var(--posthub-status-pending); }
 .posthub__kpi-card--in-transit  .posthub__kpi-card__value { color: var(--posthub-status-in-transit); }

@@ -57,8 +57,8 @@ export function createGroupedBarChart({ container, data, options = {} }) {
 
     const g = svg.append('g').attr('transform', `translate(${margin.left}, ${margin.top})`)
 
-    // Y grid + ticks
-    const yTicks = y.ticks(3)
+    // Y grid + ticks (counts: whole numbers only, no "0.5" on small values)
+    const yTicks = y.ticks(3).filter(Number.isInteger)
     g.selectAll('line.grid').data(yTicks).enter().append('line')
       .attr('class', 'axis-line')
       .attr('x1', 0).attr('x2', innerW)

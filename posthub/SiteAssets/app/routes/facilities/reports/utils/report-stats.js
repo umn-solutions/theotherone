@@ -1,7 +1,6 @@
 import { __dayjs } from '../../../../libs/nofbiz/nofbiz.base.js'
 import { PACKAGE_STATUSES, STATUS_LABELS, BUILDING_PALETTE } from '../../../../utils/constants.js'
 import { getLocationValue } from '../../../../utils/user-helpers.js'
-import { TOOLTIPS } from '../../../../utils/copy.js'
 
 /**
  * Pure aggregation helpers shared by the reports summary and both detail
@@ -68,6 +67,10 @@ export function statusCounts(records, weightOf = () => 1) {
   return counts
 }
 
+const isDelivered = r => r.Status === 'delivered'
+// Reached the destination office (delivery may skip Arrived).
+const isReceived = r => r.Status === 'arrived' || isDelivered(r)
+
 /** Status-donut slices (pending excluded), optionally weighted. */
 export function statusSlices(records, weightOf) {
   const counts = statusCounts(records, weightOf)
@@ -76,15 +79,11 @@ export function statusSlices(records, weightOf) {
 
 // --- Timeline-derived metrics ---
 
-/**
- * Map of tracking number -> { ts, location } of the earliest STATUS timeline
- * entry. Non-status events (chase, reprint, ...) are skipped so a late event
- * never becomes the "earliest" and mis-attributes origin.
- */
-export function buildOriginIndex(timeline) {
+/** Map of tracking number -> { ts, location } of its earliest timeline entry matching `keep`. */
+function earliestByTitle(timeline, keep) {
   const earliest = new Map()
   for (const entry of timeline) {
-    if (!PACKAGE_STATUSES.includes(entry.Status)) continue
+    if (!keep(entry)) continue
     const ts = __dayjs(entry.Created)
     if (!ts.isValid()) continue
     const cur = earliest.get(entry.Title)
@@ -93,28 +92,47 @@ export function buildOriginIndex(timeline) {
   return earliest
 }
 
-/** Origin office of a package: earliest timeline location, else current location. */
-export function getOrigin(pkg, originIndex) {
-  const fromTimeline = originIndex.get(pkg.Title)
-  if (fromTimeline?.location) return getLocationValue(fromTimeline.location)
-  return getLocationValue(pkg.CurrentLocation)
+/**
+ * Map of tracking number -> { ts, location } of its DISPATCH: the first status
+ * timeline entry after `pending`. The timeline is the source of truth for where
+ * and when mail entered the flow, for internal and external tracked mail alike:
+ * - internal: the drop-off scan, `in transit` at the drop-off office (or
+ *   `arrived` when dropped off at its own destination office). The `pending`
+ *   entry is skipped: it has no office (the sender only picks the destination),
+ *   and Packages.Created is the registration date, which can be days earlier;
+ * - external tracked: no pending step, so the dispatch is the registration
+ *   (`in transit` at the registering office);
+ * - non-status events (chase, reprint, reroute) are skipped.
+ */
+export const buildDispatchIndex = (timeline) =>
+  earliestByTitle(timeline, entry => REPORT_STATUSES.includes(entry.Status))
+
+/** Origin office of a package: dispatch location, else current location. */
+export function getOrigin(pkg, dispatchIndex) {
+  return getLocationValue(dispatchIndex.get(pkg.Title)?.location || pkg.CurrentLocation)
 }
 
-/** Per-package delivery duration (earliest "in transit" -> earliest "delivered"). Map<title, ms>. */
+/**
+ * Dispatch moment of a record (Dayjs). Falls back to SubmissionDate (written by
+ * the same dispatch / registration step) and then Created when the timeline
+ * entry is missing. Logged external mail has no timeline: its date is Created.
+ */
+export function dispatchDate(pkg, dispatchIndex) {
+  return dispatchIndex.get(pkg.Title)?.ts ?? __dayjs(pkg.SubmissionDate || pkg.Created)
+}
+
+/**
+ * Per-package delivery duration (dispatch -> earliest "delivered"). Map<title, ms>.
+ * Starting at the dispatch (not the first "in transit") keeps mail dropped off
+ * at its own destination office, which goes straight to "arrived", in the average.
+ */
 export function packageDeliveryMs(timeline) {
-  const byPkg = new Map()
-  for (const entry of timeline) {
-    const ts = __dayjs(entry.Created)
-    if (!ts.isValid()) continue
-    let slot = byPkg.get(entry.Title)
-    if (!slot) { slot = { inTransit: null, delivered: null }; byPkg.set(entry.Title, slot) }
-    if (entry.Status === 'in transit' && (!slot.inTransit || ts.isBefore(slot.inTransit))) slot.inTransit = ts
-    if (entry.Status === 'delivered' && (!slot.delivered || ts.isBefore(slot.delivered))) slot.delivered = ts
-  }
+  const dispatch = buildDispatchIndex(timeline)
+  const delivered = earliestByTitle(timeline, entry => entry.Status === 'delivered')
   const out = new Map()
-  for (const [title, { inTransit, delivered }] of byPkg) {
-    if (!inTransit || !delivered) continue
-    const diff = delivered.diff(inTransit)
+  for (const [title, { ts: end }] of delivered) {
+    const start = dispatch.get(title)?.ts
+    const diff = start ? end.diff(start) : 0
     if (diff > 0) out.set(title, diff)
   }
   return out
@@ -166,9 +184,11 @@ export function crossMatrix(records, rows, cols, rowOf, colOf, weightOf = () => 
  * @param {object[]} records
  * @param {import('dayjs').Dayjs} monthStart
  * @param {string[]} groups
- * @param {{ groupOf: (r)=>string, weightOf?: (r)=>number, nameOf?: (g)=>string }} opts
+ * @param {{ groupOf: (r)=>string, dateOf: (r)=>any, weightOf?: (r)=>number, nameOf?: (g)=>string }} opts
+ *   `dateOf` picks the date that places a record in a week (the dispatch date,
+ *   see dispatchDate).
  */
-export function weeklySeries(records, monthStart, groups, { groupOf, weightOf = () => 1, nameOf = shortLabel }) {
+export function weeklySeries(records, monthStart, groups, { groupOf, dateOf, weightOf = () => 1, nameOf = shortLabel }) {
   const DAYS_PER_WEEK = 7
   const start = monthStart.startOf('month')
   const daysInMonth = start.daysInMonth()
@@ -184,7 +204,7 @@ export function weeklySeries(records, monthStart, groups, { groupOf, weightOf = 
 
   const counts = Object.fromEntries(groups.map(g => [g, new Array(weeks.length).fill(0)]))
   for (const r of records) {
-    const ts = __dayjs(r.Created)
+    const ts = __dayjs(dateOf(r))
     if (!ts.isValid() || !ts.isSame(start, 'month')) continue
     const wi = Math.floor((ts.date() - 1) / DAYS_PER_WEEK)
     const g = groupOf(r)
@@ -198,81 +218,90 @@ export function weeklySeries(records, monthStart, groups, { groupOf, weightOf = 
   }))
 }
 
-// --- Delta chips (vs previous month) ---
+// --- Offices ---
 
-const DELTA_TITLE = TOOLTIPS.reports.delta
-const fmtSignedPct = (p) => `${p > 0 ? '+' : ''}${p.toFixed(1)}%`
-
-/** Relative change chip; `goodDir` says which direction is positive. */
-export function deltaRel(cur, prev, goodDir = 'up') {
-  if (prev == null || prev === 0) return null
-  const p = ((cur - prev) / prev) * 100
-  if (!isFinite(p)) return null
-  const tone = p === 0 ? 'neutral' : ((p > 0) === (goodDir === 'up') ? 'positive' : 'negative')
-  return { text: fmtSignedPct(p), tone, title: DELTA_TITLE }
-}
-
-/** Percentage-point change chip. */
-export function deltaPp(cur, prev) {
-  if (prev == null) return null
-  const d = cur - prev
-  const tone = d === 0 ? 'neutral' : (d > 0 ? 'positive' : 'negative')
-  return { text: `${d > 0 ? '+' : ''}${d.toFixed(1)} pp`, tone, title: DELTA_TITLE }
-}
-
-/** Duration change chip (lower is better). */
-export function deltaTime(curMs, prevMs) {
-  if (!isFinite(prevMs) || prevMs <= 0 || !isFinite(curMs)) return null
-  return deltaRel(curMs, prevMs, 'down')
+/**
+ * Report offices: the active locations plus any other office found in the
+ * data (e.g. one deactivated after mail was sent to it), so per-office charts
+ * and table totals still add up to the KPIs.
+ */
+export function reportOffices(active, seen) {
+  const extra = [...new Set(seen)].filter(o => o && o !== '--' && !active.includes(o)).sort()
+  return [...active, ...extra]
 }
 
 // --- Internal mail ---
 
-/** Top-line internal metrics (pending already excluded upstream). */
-export function internalKpis(packages, timeline) {
-  const sent = packages.length
-  const received = packages.filter(p => p.Status === 'arrived' || p.Status === 'delivered').length
-  const delivered = packages.filter(p => p.Status === 'delivered').length
+export const destinationOf = pkg => getLocationValue(pkg.DestinationLocation)
+
+/** Packages addressed to `building` (all packages when no building). */
+export function addressedTo(packages, building) {
+  return building ? packages.filter(p => destinationOf(p) === building) : packages
+}
+
+/** Every origin and destination office in the packages (see reportOffices). */
+export function internalOfficesIn(packages, timeline) {
+  const dispatchIndex = buildDispatchIndex(timeline)
+  return packages.flatMap(p => [getOrigin(p, dispatchIndex), destinationOf(p)])
+}
+
+/**
+ * Top-line internal metrics (pending already excluded upstream). With a
+ * `building`, the figures are that office's own: Sent = sent from it;
+ * Received, Delivered, % Delivered and Avg Delivery Time = mail addressed to it
+ * (same as its row in the indicators table).
+ */
+export function internalKpis(packages, timeline, building = null) {
+  const dispatchIndex = buildDispatchIndex(timeline)
+  const sentFrom = building ? packages.filter(p => getOrigin(p, dispatchIndex) === building) : packages
+  const toOffice = addressedTo(packages, building)
+  const delivered = toOffice.filter(isDelivered).length
+  const deliveryMs = packageDeliveryMs(timeline)
   return {
-    sent,
-    received,
+    sent: sentFrom.length,
+    received: toOffice.filter(isReceived).length,
     delivered,
-    pctDelivered: pct(delivered, sent),
-    avgMs: avg([...packageDeliveryMs(timeline).values()]),
+    pctDelivered: pct(delivered, toOffice.length),
+    avgMs: avg(toOffice.map(p => deliveryMs.get(p.Title)).filter(ms => ms != null)),
   }
 }
 
-/** Per-building sent (by origin), received + delivered (by destination). */
+/**
+ * Per-building sent (by origin); addressed, received + delivered (by
+ * destination). `addressed` = all mail headed to the building (in transit
+ * included); `received` matches the Received KPI (Arrived or Delivered).
+ */
 export function internalBuildingStats(packages, timeline, buildings) {
-  const originIndex = buildOriginIndex(timeline)
-  const stat = Object.fromEntries(buildings.map(b => [b, { sent: 0, received: 0, delivered: 0 }]))
+  const dispatchIndex = buildDispatchIndex(timeline)
+  const stat = Object.fromEntries(buildings.map(b => [b, { sent: 0, addressed: 0, received: 0, delivered: 0 }]))
   for (const pkg of packages) {
-    const origin = getOrigin(pkg, originIndex)
-    const dest = getLocationValue(pkg.DestinationLocation)
+    const origin = getOrigin(pkg, dispatchIndex)
+    const dest = destinationOf(pkg)
     if (origin in stat) stat[origin].sent++
     if (dest in stat) {
-      stat[dest].received++
-      if (pkg.Status === 'delivered') stat[dest].delivered++
+      stat[dest].addressed++
+      if (isReceived(pkg)) stat[dest].received++
+      if (isDelivered(pkg)) stat[dest].delivered++
     }
   }
-  return { stat, originIndex }
+  return { stat, dispatchIndex }
 }
 
 /** Origin x destination matrix for internal mail. */
-export function internalFlowMatrix(packages, buildings, originIndex) {
+export function internalFlowMatrix(packages, buildings, dispatchIndex) {
   return crossMatrix(
     packages, buildings, buildings,
-    pkg => getOrigin(pkg, originIndex),
-    pkg => getLocationValue(pkg.DestinationLocation),
+    pkg => getOrigin(pkg, dispatchIndex),
+    destinationOf,
   )
 }
 
 /** Keep packages whose origin or destination is `building` (+ their timeline). */
 export function filterInternalByBuilding(packages, timeline, building) {
   if (!building) return { packages, timeline }
-  const originIndex = buildOriginIndex(timeline)
+  const dispatchIndex = buildDispatchIndex(timeline)
   const kept = packages.filter(pkg =>
-    getOrigin(pkg, originIndex) === building || getLocationValue(pkg.DestinationLocation) === building)
+    getOrigin(pkg, dispatchIndex) === building || destinationOf(pkg) === building)
   const keep = new Set(kept.map(p => p.Title))
   return { packages: kept, timeline: timeline.filter(e => keep.has(e.Title)) }
 }
@@ -283,12 +312,14 @@ export function filterInternalByBuilding(packages, timeline, building) {
  * Flatten external mail into uniform volume records:
  * - tracked collection headers -> one record weighted by ItemCount (incoming, has Status)
  * - log rows -> one record weighted by Quantity (incoming or outgoing, no Status)
- * Every record: { Title, Created, office, direction, qty, tracked, Status? }.
+ * Every record: { Title, date, office, direction, qty, tracked, Status? }, where
+ * `date` (Dayjs) is when it entered the flow: the dispatch per the timeline for
+ * tracked mail, Created for log rows (see dispatchDate).
  */
-export function externalRecords(headers, logRows) {
+export function externalRecords(headers, logRows, dispatchIndex) {
   const tracked = headers.map(h => ({
     Title: h.Title,
-    Created: h.Created,
+    date: dispatchDate(h, dispatchIndex),
     office: getLocationValue(h.DestinationLocation),
     direction: h.Direction || 'incoming',
     qty: toQty(h.ItemCount),
@@ -297,7 +328,7 @@ export function externalRecords(headers, logRows) {
   }))
   const logged = logRows.map(l => ({
     Title: l.Title,
-    Created: l.Created,
+    date: dispatchDate(l, dispatchIndex),
     office: getLocationValue(l.InternalOffice),
     direction: l.Direction || 'incoming',
     qty: toQty(l.Quantity),
@@ -321,18 +352,20 @@ export function externalCategoryRecords(items, trackedRecords, loggedRecords) {
 
 const isIncoming = r => r.direction === 'incoming'
 const isOutgoing = r => r.direction === 'outgoing'
-const isDelivered = r => r.Status === 'delivered'
 const qtyOf = r => r.qty
 
-/** Top-line external metrics (in items). */
-export function externalKpis({ tracked, all }, timeline) {
+/**
+ * Top-line external metrics (in items). `trackedQty` + `loggedIncomingQty` =
+ * `incoming` (only incoming mail is tracked; outgoing is always logged).
+ */
+export function externalKpis({ tracked, logged, all }, timeline) {
   const trackedQty = sumBy(tracked, qtyOf)
   const delivered = sumBy(tracked.filter(isDelivered), qtyOf)
   return {
     incoming: sumBy(all.filter(isIncoming), qtyOf),
     outgoing: sumBy(all.filter(isOutgoing), qtyOf),
     trackedQty,
-    loggedQty: sumBy(all.filter(r => !r.tracked), qtyOf),
+    loggedIncomingQty: sumBy(logged.filter(isIncoming), qtyOf),
     delivered,
     pctDelivered: pct(delivered, trackedQty),
     avgMs: avg([...packageDeliveryMs(timeline).values()]),

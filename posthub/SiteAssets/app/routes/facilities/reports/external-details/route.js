@@ -1,6 +1,5 @@
-import { defineRoute, SiteApi, getIcon } from '../../../../libs/nofbiz/nofbiz.base.js'
+import { defineRoute, SiteApi } from '../../../../libs/nofbiz/nofbiz.base.js'
 
-import { createKpiCard } from '../../../../components/kpiCard.js'
 import { createDataTable } from '../../../../components/dataTable.js'
 import { createDonutChart } from '../../../../components/charts/donutChart.js'
 import { createGroupedBarChart } from '../../../../components/charts/groupedBarChart.js'
@@ -14,6 +13,7 @@ import { TOOLTIPS } from '../../../../utils/copy.js'
 
 import { createReportDashboard } from '../utils/reportDashboard.js'
 import { fetchExternalMonth, monthStart } from '../utils/report-data.js'
+import { externalKpiCards } from '../utils/report-kpis.js'
 import {
   COLOR_OUTGOING,
   COLOR_INCOMING,
@@ -28,9 +28,7 @@ import {
   avgTimeByGroup,
   crossMatrix,
   weeklySeries,
-  deltaRel,
-  deltaPp,
-  deltaTime,
+  reportOffices,
   externalKpis,
   externalOfficeStats,
   filterExternalByOffice,
@@ -52,10 +50,12 @@ export default defineRoute((config) => {
   if (!guardAccess('EMPLOYEE')) return []
 
   const siteApi = new SiteApi()
+  const T = TOOLTIPS.reports
   // Donut slices beyond this are folded into "Other" (palette has 6 colors).
   const MAX_CATEGORY_SLICES = 5
   const officeOf = (r) => r.office
   const qtyOf = (r) => r.qty
+  const dateOf = (r) => r.date
 
   /** Categories ordered by volume desc, as [{ category, qty }]. */
   function categoryTotals(records) {
@@ -73,9 +73,9 @@ export default defineRoute((config) => {
   }
 
   /** All aggregates for the selected month + office filter. */
-  function compute({ data, office, offices, monthKey }) {
-    const cur = filterExternalByOffice(data.cur, office)
-    const prev = filterExternalByOffice(data.prev, office)
+  function compute({ data, office, offices: activeOffices, monthKey }) {
+    const offices = reportOffices(activeOffices, data.all.map(officeOf))
+    const cur = filterExternalByOffice(data, office)
     const k = externalKpis(cur, cur.timeline)
     const stat = externalOfficeStats(cur.all, offices)
     const { rows: avgRows, byGroup: avgByOffice } = avgTimeByGroup(cur.tracked, cur.timeline, offices, officeOf)
@@ -95,7 +95,6 @@ export default defineRoute((config) => {
       offices,
       cur,
       k,
-      p: externalKpis(prev, prev.timeline),
       avgRows,
       indicatorRows,
       indicatorTotals: {
@@ -111,13 +110,13 @@ export default defineRoute((config) => {
       categorySlices: categorySlices(totals),
       categories,
       categoryMatrix: crossMatrix(cur.categories, categories, offices, r => r.category, officeOf, qtyOf),
-      weekly: weeklySeries(cur.all, monthStart(monthKey), offices, { groupOf: officeOf, weightOf: qtyOf }),
+      weekly: weeklySeries(cur.all, monthStart(monthKey), offices, { groupOf: officeOf, dateOf, weightOf: qtyOf }),
       statuses: statusSlices(cur.tracked, qtyOf),
     }
   }
 
   function render(m, charts) {
-    const { offices, k, p } = m
+    const { offices, k } = m
 
     charts.volumeByOffice.update({
       categories: offices,
@@ -133,41 +132,35 @@ export default defineRoute((config) => {
     charts.indicators.update({
       columns: [
         { key: 'office', label: 'Office', align: 'left', isHeader: true },
-        { key: 'incoming', label: 'Incoming', align: 'right' },
-        { key: 'outgoing', label: 'Outgoing', align: 'right' },
-        { key: 'tracked', label: 'Tracked', align: 'right' },
-        { key: 'delivered', label: 'Delivered', align: 'right' },
-        { key: 'pctDelivered', label: '% Delivered', align: 'right', format: fmtPctValue },
-        { key: 'avg', label: 'Avg Time', align: 'right', format: formatDuration },
+        { key: 'incoming', label: 'Incoming', align: 'right', tooltip: T.incomingExternal },
+        { key: 'outgoing', label: 'Outgoing', align: 'right', tooltip: T.outgoing },
+        { key: 'tracked', label: 'Tracked', align: 'right', tooltip: T.trackedExternal },
+        { key: 'delivered', label: 'Delivered', align: 'right', tooltip: T.deliveredExternal },
+        { key: 'pctDelivered', label: '% Delivered', align: 'right', format: fmtPctValue, tooltip: T.deliveredPctExternal },
+        { key: 'avg', label: 'Avg Time', align: 'right', format: formatDuration, tooltip: T.avgDeliveryTimeExternal },
       ],
       rows: m.indicatorRows.map(r => ({ ...r, office: shortLabel(r.office) })),
       footer: m.indicatorTotals,
     })
     charts.statusDonut.update(m.statuses, { centerLabel: fmtPctValue(k.pctDelivered), centerSublabel: 'delivered' })
 
-    return [
-      createKpiCard({ label: 'Incoming', value: k.incoming, icon: getIcon('inbox-line'), sublabel: `${k.trackedQty} tracked, ${k.loggedQty} logged`, delta: deltaRel(k.incoming, p.incoming), tooltip: TOOLTIPS.reports.incomingExternal }),
-      createKpiCard({ label: 'Outgoing', value: k.outgoing, icon: getIcon('send-plane-line'), delta: deltaRel(k.outgoing, p.outgoing), tooltip: TOOLTIPS.reports.outgoing }),
-      createKpiCard({ label: 'Delivered', value: k.delivered, icon: getIcon('checkbox-circle-line'), sublabel: 'tracked items', delta: deltaRel(k.delivered, p.delivered), tooltip: TOOLTIPS.reports.deliveredExternal }),
-      createKpiCard({ label: '% Delivered', value: fmtPctValue(k.pctDelivered), icon: getIcon('check-double-line'), modifier: 'delivered', sublabel: 'of tracked items', delta: deltaPp(k.pctDelivered, p.pctDelivered), tooltip: TOOLTIPS.reports.deliveredPctExternal }),
-      createKpiCard({ label: 'Avg Delivery Time', value: formatDuration(k.avgMs), icon: getIcon('route-line'), sublabel: 'in transit to delivered', delta: deltaTime(k.avgMs, p.avgMs), tooltip: TOOLTIPS.reports.avgDeliveryTime }),
-    ]
+    return externalKpiCards(['incoming', 'outgoing', 'delivered', 'pctDelivered', 'avgTime'], k)
   }
 
   function exportSheets(m, info) {
-    const { k, p } = m
+    const { k } = m
     const deliveryMs = packageDeliveryMs(m.cur.timeline)
     return [
       {
         name: 'Summary',
         rows: kpiSheetRows(info, [
-          { label: 'Incoming items', cur: k.incoming, prev: p.incoming },
-          { label: 'Outgoing items', cur: k.outgoing, prev: p.outgoing },
-          { label: 'Tracked items', cur: k.trackedQty, prev: p.trackedQty },
-          { label: 'Logged items', cur: k.loggedQty, prev: p.loggedQty },
-          { label: 'Delivered (tracked items)', cur: k.delivered, prev: p.delivered },
-          { label: '% Delivered (of tracked)', cur: toPct(k.pctDelivered), prev: toPct(p.pctDelivered) },
-          { label: 'Avg delivery time (h)', cur: toHours(k.avgMs), prev: toHours(p.avgMs) },
+          ['Incoming items', k.incoming],
+          ['Outgoing items', k.outgoing],
+          ['Incoming tracked items', k.trackedQty],
+          ['Incoming logged items', k.loggedIncomingQty],
+          ['Delivered (tracked items)', k.delivered],
+          ['% Delivered (of tracked)', toPct(k.pctDelivered)],
+          ['Avg delivery time (h)', toHours(k.avgMs)],
         ]),
       },
       {
@@ -195,7 +188,7 @@ export default defineRoute((config) => {
           Status: STATUS_LABELS[r.Status] || r.Status,
           Office: r.office,
           Items: r.qty,
-          Created: formatDateTime(r.Created),
+          'Received On': formatDateTime(r.date),
           'Delivery time (h)': toHours(deliveryMs.get(r.Title)),
         })),
       },
@@ -207,7 +200,7 @@ export default defineRoute((config) => {
           Office: r.office,
           Category: r.category,
           Quantity: r.qty,
-          Created: formatDateTime(r.Created),
+          'Received On': formatDateTime(r.date),
         })),
       },
     ]
@@ -217,30 +210,30 @@ export default defineRoute((config) => {
     siteApi,
     reportKey: 'external',
     title: 'External Mail Report',
-    subtitle: 'external mail volumes per office (tracked and logged items).',
+    subtitle: 'mail received from and sent to external parties, counted in items.',
     filterLabel: 'Office',
     filterHint: 'Receiving or sending office',
     rows: [
       {
         class: 'reports__overview',
         cards: [
-          { key: 'volumeByOffice', title: 'Volume by Office', subtitle: 'Incoming and outgoing items per office' },
-          { key: 'categoryDonut', title: 'Volume by Category', subtitle: 'Share of items by category' },
-          { key: 'categoryMatrix', title: 'Categories by Office', subtitle: 'Category (rows) per office (columns)', scroll: true },
+          { key: 'volumeByOffice', title: 'Volume by Office', subtitle: 'Incoming and outgoing items per office', tooltip: T.volumeExternal },
+          { key: 'categoryDonut', title: 'Volume by Category', subtitle: `Top ${MAX_CATEGORY_SLICES} categories, the rest grouped as Other`, tooltip: T.categoryCounting },
+          { key: 'categoryMatrix', title: 'Categories by Office', subtitle: 'Category (rows) per office (columns)', scroll: true, tooltip: T.categoryCounting },
         ],
       },
       {
         class: 'reports__detail-2col',
         cards: [
-          { key: 'weekly', title: 'Weekly Volume by Office', subtitle: 'Items created per week of the month' },
-          { key: 'avgTime', title: 'Avg Delivery Time by Office', subtitle: 'Tracked mail, in transit to delivered' },
+          { key: 'weekly', title: 'Weekly Volume by Office', subtitle: 'Incoming and outgoing items per week, by office', tooltip: T.weekly },
+          { key: 'avgTime', title: 'Avg Delivery Time by Office', subtitle: 'Registration to collection, tracked mail only', tooltip: T.avgDeliveryTimeExternal },
         ],
       },
       {
         class: 'reports__summary',
         cards: [
-          { key: 'indicators', title: 'Indicators by Office', subtitle: 'Volume and delivery summary', scroll: true },
-          { key: 'statusDonut', title: 'Status Breakdown', subtitle: 'Tracked items across statuses' },
+          { key: 'indicators', title: 'Indicators by Office', subtitle: 'Volumes and delivery per office', scroll: true, tooltip: T.indicatorsExternal },
+          { key: 'statusDonut', title: 'Status Breakdown', subtitle: 'Current status of tracked items', tooltip: T.statusExternal },
         ],
       },
     ],
@@ -258,7 +251,7 @@ export default defineRoute((config) => {
       indicators: createDataTable({ container: m.indicators }),
       statusDonut: createDonutChart({ container: m.statusDonut, data: [] }),
     }),
-    load: (monthKey) => fetchExternalMonth(siteApi, monthKey, { withPrevious: true }),
+    load: (monthKey) => fetchExternalMonth(siteApi, monthKey),
     compute,
     render,
     exportSheets,

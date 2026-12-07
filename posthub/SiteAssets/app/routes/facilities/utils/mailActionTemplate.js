@@ -89,7 +89,13 @@ export async function createMailActionRoute(config, {
   // State
   let scannedPackages = []
   let scanDebounceTimer = null
+  // 'qr'         -- scanner reads are mail labels
+  // 'card-locked' -- smart-card prompt shown, scanner reads ignored until armed
+  // 'card-armed'  -- operator pressed Scan Smart Card, next read is the card
   let scanMode = 'qr'
+  // Card readers emit a plain alphanumeric id; label QRs are JSON. Anything else
+  // read at the card step is rejected, so a label can never pass as the card.
+  const SMART_CARD_PATTERN = /^[A-Za-z0-9]+$/
   let smartCardValue = null
   let smartCardResolver = null
 
@@ -168,14 +174,31 @@ export async function createMailActionRoute(config, {
     if (ta) ta.focus()
   }
 
-  function attachScanListeners() {
-    setTimeout(() => {
-      const ta = getTextarea()
-      if (!ta) return
-      ta.addEventListener('paste', handlePaste)
-      ta.addEventListener('input', handleScanInput)
-      ta.focus()
-    }, 100)
+  // Deferred so it also works on the first render, before the route is mounted.
+  function focusTextareaSoon() {
+    setTimeout(focusTextarea, 100)
+  }
+
+  // Scanner input is delegated from `document`. Every updateView re-renders the
+  // hidden textarea as a NEW element, so listeners bound to the element itself
+  // were lost after the first scan: later label scans were silently dropped, and
+  // the operator's retry could then land on the smart-card prompt as the "card".
+  function isScannerTarget(e) {
+    return !!e.target?.classList?.contains('posthub__hidden-textarea')
+  }
+  function handleDocumentInput(e) {
+    if (isScannerTarget(e)) handleScanInput()
+  }
+  function handleDocumentPaste(e) {
+    if (isScannerTarget(e)) handlePaste(e)
+  }
+  document.addEventListener('input', handleDocumentInput)
+  document.addEventListener('paste', handleDocumentPaste)
+
+  // Routes one scanner read: labels in QR mode, everything else to the card step.
+  function dispatchScannerInput(value) {
+    if (scanMode === 'qr') processScanData(value)
+    else handleSmartCardInput(value.trim())
   }
 
   function handleScanInput() {
@@ -189,23 +212,27 @@ export async function createMailActionRoute(config, {
       }
       const value = ta.value
       ta.value = ''
-      if (scanMode === 'smartcard') {
-        handleSmartCardInput(value.trim())
-      } else {
-        processScanData(value)
-      }
+      dispatchScannerInput(value)
     }, 1000)
   }
 
   function handleSmartCardInput(rawValue) {
     hideLoader()
-    if (!rawValue) return
-    if (smartCardResolver) {
-      const resolve = smartCardResolver
-      smartCardResolver = null
-      scanMode = 'qr'
-      resolve(rawValue)
+    if (!rawValue || !smartCardResolver) return
+    if (scanMode !== 'card-armed') {
+      Toast.warning('Scan ignored. Press Scan Smart Card first, then present the card.')
+      return
     }
+    if (!SMART_CARD_PATTERN.test(rawValue)) {
+      console.warn('[mailAction] non-card read at the smart-card step, rejected', { rawValue })
+      showSmartCardPrompt(false)
+      Toast.error('That was not a smart card. Press Scan Smart Card and present the card.')
+      return
+    }
+    const resolve = smartCardResolver
+    smartCardResolver = null
+    scanMode = 'qr'
+    resolve(rawValue)
   }
 
   function processScanData(text) {
@@ -259,6 +286,8 @@ export async function createMailActionRoute(config, {
   // closure. Also clear any pending scan debounce so it cannot fire into a dead view.
   config.onCleanup(() => {
     document.removeEventListener('click', handleRefocusClick)
+    document.removeEventListener('input', handleDocumentInput)
+    document.removeEventListener('paste', handleDocumentPaste)
     clearTimeout(scanDebounceTimer)
   })
 
@@ -268,11 +297,7 @@ export async function createMailActionRoute(config, {
     showLoader()
     const ta = getTextarea()
     if (ta) ta.value = ''
-    if (scanMode === 'smartcard') {
-      handleSmartCardInput(text.trim())
-    } else {
-      processScanData(text)
-    }
+    dispatchScannerInput(text)
   }
 
   async function matchAndAddPackages(parsedEntries) {
@@ -323,38 +348,53 @@ export async function createMailActionRoute(config, {
 
   function requestSmartCardScan() {
     return new Promise((resolve) => {
-      scanMode = 'smartcard'
+      // Drop any label scan still in its debounce: it must not reach the card step.
+      clearTimeout(scanDebounceTimer)
+      hideLoader()
       smartCardResolver = resolve
-
-      const cancelBtn = new Button('Cancel', {
-        onClickHandler: () => {
-          if (smartCardResolver) {
-            const r = smartCardResolver
-            smartCardResolver = null
-            scanMode = 'qr'
-            r(null)
-          }
-        },
-        class: 'posthub__scan-btn'
-      })
-
-      const prompt = new Container([
-        new Container([
-          new Text('Smart Card Required', {
-            type: 'h2',
-            class: 'posthub__prompt-title'
-          }),
-          new Text('Ask the person collecting to present their smart card to the reader.', {
-            type: 'p',
-            class: 'posthub__prompt-subtitle'
-          }),
-          cancelBtn,
-        ], { class: 'posthub__prompt-content' }),
-      ], { class: 'posthub__prompt posthub__prompt--signature' })
-
-      tableContainer.children = [prompt, hiddenTextareaContainer]
-      attachScanListeners()
+      showSmartCardPrompt(false)
     })
+  }
+
+  function cancelSmartCardScan() {
+    if (!smartCardResolver) return
+    const resolve = smartCardResolver
+    smartCardResolver = null
+    scanMode = 'qr'
+    resolve(null)
+  }
+
+  // Two-step card capture: scanner reads are ignored until the operator presses
+  // Scan Smart Card, so a stray label scan can never be taken as the card.
+  function showSmartCardPrompt(armed) {
+    scanMode = armed ? 'card-armed' : 'card-locked'
+
+    const actions = [
+      ...(armed ? [] : [new Button('Scan Smart Card', {
+        onClickHandler: () => showSmartCardPrompt(true),
+        class: 'posthub__scan-btn'
+      })]),
+      new Button('Cancel', { onClickHandler: cancelSmartCardScan, variant: 'secondary' }),
+    ]
+
+    const prompt = new Container([
+      new Container([
+        new Text(armed ? 'Waiting for Smart Card' : 'Smart Card Required', {
+          type: 'h2',
+          class: 'posthub__prompt-title'
+        }),
+        new Text(armed
+          ? 'Ask the person collecting to present their smart card to the reader now.'
+          : 'Press Scan Smart Card, then ask the person collecting to present their card to the reader.', {
+          type: 'p',
+          class: 'posthub__prompt-subtitle'
+        }),
+        ...actions,
+      ], { class: 'posthub__prompt-content' }),
+    ], { class: 'posthub__prompt posthub__prompt--signature' })
+
+    tableContainer.children = [prompt, hiddenTextareaContainer]
+    focusTextareaSoon()
   }
 
   async function handleBulkUpdate() {
@@ -481,7 +521,6 @@ export async function createMailActionRoute(config, {
                 hideLoader()
                 noteField.value = ''
                 updateView()
-                attachScanListeners()
               },
               class: 'posthub__scan-btn'
             }),
@@ -539,7 +578,7 @@ export async function createMailActionRoute(config, {
       ], { class: 'posthub__prompt' })
 
       tableContainer.children = [prompt, hiddenTextareaContainer]
-      attachScanListeners()
+      focusTextareaSoon()
     } else {
       // Bulk guard: if any scanned item can't be bulk-processed (e.g. signature
       // flow) and it was scanned alongside others, show ONLY those items + a
@@ -572,7 +611,6 @@ export async function createMailActionRoute(config, {
           onClickHandler: () => {
             scannedPackages = []
             updateView()
-            attachScanListeners()
           },
           class: 'posthub__scan-btn',
         })

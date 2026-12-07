@@ -10,13 +10,9 @@ import { createTextWithTooltip } from '../utils/tooltip.js'
  * @param {string} [args.sublabel]    Optional smaller line below value (e.g. unit, comparison).
  * @param {string} [args.modifier]    Optional BEM modifier (adds posthub__kpi-card--{modifier}).
  * @param {string} [args.icon]        Optional icon SVG string (from getIcon).
- * @param {object} [args.delta]       Optional period-over-period delta chip.
- * @param {string} args.delta.text    Preformatted chip text (e.g. "+8.2%", "-1.4 pp").
- * @param {'positive'|'negative'|'neutral'} [args.delta.tone]  Colors the chip.
- * @param {string} [args.delta.title] Tooltip / accessible hint (e.g. "vs previous period").
  * @param {string} [args.tooltip]     Hover help on the label: how the metric is calculated.
  */
-export function createKpiCard({ label, value, sublabel, modifier, icon, delta, tooltip }) {
+export function createKpiCard({ label, value, sublabel, modifier, icon, tooltip }) {
   const cls = modifier ? `posthub__kpi-card posthub__kpi-card--${modifier}` : 'posthub__kpi-card'
 
   const headerChildren = []
@@ -30,20 +26,11 @@ export function createKpiCard({ label, value, sublabel, modifier, icon, delta, t
     new Text(String(value), { type: 'p', class: 'posthub__kpi-card__value' }),
   ]
 
-  const footer = []
-  if (delta && delta.text) {
-    const tone = delta.tone || 'neutral'
-    footer.push(new Text(delta.text, {
-      type: 'span',
-      class: `posthub__kpi-card__delta posthub__kpi-card__delta--${tone}`,
-      ...(delta.title ? { title: delta.title } : {}),
-    }))
-  }
   if (sublabel) {
-    footer.push(new Text(sublabel, { type: 'span', class: 'posthub__kpi-card__sublabel' }))
-  }
-  if (footer.length) {
-    children.push(new Container(footer, { class: 'posthub__kpi-card__footer' }))
+    children.push(new Container(
+      [new Text(sublabel, { type: 'span', class: 'posthub__kpi-card__sublabel' })],
+      { class: 'posthub__kpi-card__footer' },
+    ))
   }
 
   return new Container(children, { class: cls })

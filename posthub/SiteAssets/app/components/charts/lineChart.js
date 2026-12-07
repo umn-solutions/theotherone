@@ -59,8 +59,8 @@ export function createLineChart({ container, data, options = {} }) {
 
     const g = svg.append('g').attr('transform', `translate(${margin.left}, ${margin.top})`)
 
-    // Grid lines (y-axis ticks only)
-    const yTicks = yScale.ticks(3)
+    // Grid lines (y-axis ticks only; counts: whole numbers only)
+    const yTicks = yScale.ticks(3).filter(Number.isInteger)
     g.selectAll('line.grid')
       .data(yTicks)
       .enter()
@@ -106,6 +106,15 @@ export function createLineChart({ container, data, options = {} }) {
         .attr('class', 'posthub__chart-line__path')
         .attr('stroke', s.color)
         .attr('d', line(s.points))
+      // A one-point path draws nothing (e.g. first week of the month): mark it.
+      if (s.points.length === 1) {
+        const [p] = s.points
+        g.append('circle')
+          .attr('class', 'posthub__chart-line__dot')
+          .attr('r', 4)
+          .attr('cx', xScale(p._x)).attr('cy', yScale(p.y))
+          .attr('fill', s.color)
+      }
     })
 
     // Hover crosshair

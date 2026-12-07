@@ -1,3 +1,5 @@
+import { createTooltipTextElement } from '../utils/tooltip.js'
+
 /**
  * Generic read-only data table rendered into a mount element (chart-canvas
  * escape hatch, same host the charts use). Fully rebuilds on update().
@@ -10,7 +12,8 @@ export function createDataTable({ container }) {
 
   /**
    * @param {object} spec
-   * @param {Array<{key:string,label:string,align?:'left'|'right'|'center',format?:(v:any,row:object)=>string}>} spec.columns
+   * @param {Array<{key:string,label:string,tooltip?:string,align?:'left'|'right'|'center',format?:(v:any,row:object)=>string}>} spec.columns
+   *   `tooltip`: hover help on the column header (what the column counts).
    * @param {Array<object>} spec.rows
    * @param {object} [spec.footer]  Optional totals row (same keyed shape as a row).
    */
@@ -31,7 +34,8 @@ export function createDataTable({ container }) {
     const hr = document.createElement('tr')
     columns.forEach(c => {
       const th = document.createElement('th')
-      th.textContent = c.label
+      if (c.tooltip) th.appendChild(createTooltipTextElement(c.label, c.tooltip))
+      else th.textContent = c.label
       th.style.textAlign = c.align || 'left'
       hr.appendChild(th)
     })

@@ -11,7 +11,6 @@ import {
 } from '../../../libs/nofbiz/nofbiz.base.js'
 
 import { createNavbar } from '../../../components/navbar.js'
-import { createKpiCard } from '../../../components/kpiCard.js'
 import { createChartCard } from '../../../components/chartCard.js'
 import { createPageHeader } from '../../../components/pageHeader.js'
 import { createGroupedBarChart } from '../../../components/charts/groupedBarChart.js'
@@ -22,14 +21,15 @@ import { TOOLTIPS } from '../../../utils/copy.js'
 
 import { REPORTS_PATH, loadActiveLocationTitles, registerReportCleanup } from './utils/reportDashboard.js'
 import { currentMonthKey, monthLabel, fetchInternalMonth, fetchExternalMonth } from './utils/report-data.js'
+import { internalKpiCards, externalKpiCards } from './utils/report-kpis.js'
 import {
   COLOR_OUTGOING,
   COLOR_INCOMING,
   shortLabel,
-  fmtPctValue,
-  formatDuration,
+  buildDispatchIndex,
+  reportOffices,
+  internalOfficesIn,
   internalKpis,
-  internalBuildingStats,
   internalFlowMatrix,
   externalKpis,
   externalOfficeStats,
@@ -51,7 +51,7 @@ export default defineRoute((config) => {
 
   const { header } = createPageHeader({
     title: 'Reports',
-    subtitle: `Mail registered in ${monthLabel(monthKey)}, excluding mail never dropped off.`,
+    subtitle: `${monthLabel(monthKey)} so far. Open a full report for earlier months, office filters and exports.`,
     backPath: 'facilities',
   })
 
@@ -104,6 +104,7 @@ export default defineRoute((config) => {
     detailPath: 'external-details',
     chartTitle: 'Volume by Office',
     chartSubtitle: 'Incoming and outgoing items per office',
+    chartTooltip: TOOLTIPS.reports.volumeExternal,
   })
 
   // --- Charts ---
@@ -112,28 +113,19 @@ export default defineRoute((config) => {
   let volumeByOffice = null
   const isAborted = registerReportCleanup(config, () => [flowMatrix, volumeByOffice])
 
-  function renderInternal({ packages, timeline }, buildings) {
+  function renderInternal({ packages, timeline }, activeOffices) {
+    const buildings = reportOffices(activeOffices, internalOfficesIn(packages, timeline))
     const k = internalKpis(packages, timeline)
-    internal.kpiRow.children = [
-      createKpiCard({ label: 'Sent', value: k.sent, icon: getIcon('send-plane-line'), tooltip: TOOLTIPS.reports.sentInternal }),
-      createKpiCard({ label: 'Delivered', value: k.delivered, icon: getIcon('checkbox-circle-line'), tooltip: TOOLTIPS.reports.deliveredInternal }),
-      createKpiCard({ label: '% Delivered', value: fmtPctValue(k.pctDelivered), icon: getIcon('check-double-line'), modifier: 'delivered', tooltip: TOOLTIPS.reports.deliveredPctInternal }),
-      createKpiCard({ label: 'Avg Delivery Time', value: formatDuration(k.avgMs), icon: getIcon('route-line'), tooltip: TOOLTIPS.reports.avgDeliveryTime }),
-    ]
+    internal.kpiRow.children = internalKpiCards(['sent', 'delivered', 'pctDelivered', 'avgTime'], k)
     flowMatrix = createFlowMatrix({ container: internal.chartCard.getMountElement(), labelFormatter: shortLabel })
     flowMatrix.render()
-    const { originIndex } = internalBuildingStats(packages, timeline, buildings)
-    flowMatrix.update({ buildings, matrix: internalFlowMatrix(packages, buildings, originIndex) })
+    flowMatrix.update({ buildings, matrix: internalFlowMatrix(packages, buildings, buildDispatchIndex(timeline)) })
   }
 
-  function renderExternal(data, offices) {
+  function renderExternal(data, activeOffices) {
+    const offices = reportOffices(activeOffices, data.all.map(r => r.office))
     const k = externalKpis(data, data.timeline)
-    external.kpiRow.children = [
-      createKpiCard({ label: 'Incoming', value: k.incoming, icon: getIcon('inbox-line'), tooltip: TOOLTIPS.reports.incomingExternal }),
-      createKpiCard({ label: 'Outgoing', value: k.outgoing, icon: getIcon('send-plane-line'), tooltip: TOOLTIPS.reports.outgoing }),
-      createKpiCard({ label: 'Delivered', value: k.delivered, icon: getIcon('checkbox-circle-line'), sublabel: 'tracked items', tooltip: TOOLTIPS.reports.deliveredExternal }),
-      createKpiCard({ label: '% Delivered', value: fmtPctValue(k.pctDelivered), icon: getIcon('check-double-line'), modifier: 'delivered', sublabel: 'of tracked items', tooltip: TOOLTIPS.reports.deliveredPctExternal }),
-    ]
+    external.kpiRow.children = externalKpiCards(['incoming', 'outgoing', 'delivered', 'pctDelivered'], k)
     const stat = externalOfficeStats(data.all, offices)
     volumeByOffice = createGroupedBarChart({
       container: external.chartCard.getMountElement(),
@@ -160,17 +152,18 @@ export default defineRoute((config) => {
     const offices = await loadActiveLocationTitles(siteApi)
     const [internalRes, externalRes] = await Promise.allSettled([
       fetchInternalMonth(siteApi, monthKey),
-      // Summary needs no item rows (categories) or timeline (no external avg time here).
-      fetchExternalMonth(siteApi, monthKey, { withTimeline: false, withItems: false }),
+      // Summary needs no item rows (categories). The timeline read is shared
+      // with the internal fetch (same window, see getCreatedBetween).
+      fetchExternalMonth(siteApi, monthKey, { withItems: false }),
     ])
     if (isAborted()) {
       loading.dismiss()
       return
     }
 
-    if (internalRes.status === 'fulfilled') renderInternal(internalRes.value.cur, offices)
+    if (internalRes.status === 'fulfilled') renderInternal(internalRes.value, offices)
     else console.error('[Reports.summary] internal mail load failed', internalRes.reason)
-    if (externalRes.status === 'fulfilled') renderExternal(externalRes.value.cur, offices)
+    if (externalRes.status === 'fulfilled') renderExternal(externalRes.value, offices)
     else console.error('[Reports.summary] external mail load failed', externalRes.reason)
 
     const failed = [internalRes, externalRes].filter(r => r.status === 'rejected').length

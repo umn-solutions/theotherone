@@ -60,7 +60,6 @@ export async function createRerouteRoute(config, ctx) {
   const { show: showDetailPanel } = createPackageDetailPanel({ showSmartCardId: true })
 
   let currentPackage = null
-  let currentOrigin = null
   let scanDebounceTimer = null
 
   // Unsaved-work guard: a scanned package sits in the reroute form (in memory)
@@ -210,21 +209,6 @@ export async function createRerouteRoute(config, ctx) {
         return
       }
 
-      currentOrigin = null
-      try {
-        const timeline = await siteApi.list(ctx.timelineList).getItems(
-          { Title: match.Title },
-          { orderBy: { field: 'Created', ascending: true }, limit: 1 },
-        )
-        const firstEntry = timeline[0]
-        const originLocation = getLocationValue(firstEntry?.Location)
-        if (originLocation && originLocation !== '--' && locationOptions.includes(originLocation)) {
-          currentOrigin = originLocation
-        }
-      } catch (err) {
-        console.warn('[reroute] origin lookup failed (non-fatal)', err)
-      }
-
       currentPackage = match
       renderForm()
     } catch (err) {
@@ -291,28 +275,11 @@ export async function createRerouteRoute(config, ctx) {
       rows: 3,
     })
 
-    const quickActions = []
-    if (currentOrigin) {
-      const returnToSenderBtn = new Button(`Return to Sender (${currentOrigin})`, {
-        title: TOOLTIPS.reroute.returnToSender,
-        onClickHandler: () => {
-          destinationField.value = { value: currentOrigin, label: currentOrigin }
-          if (!reasonField.value || !reasonField.value.trim()) {
-            reasonField.value = 'Returning to sender'
-          }
-          Toast.info(`Destination set to ${currentOrigin}. Adjust the reason if needed.`)
-        },
-        class: 'posthub__scan-btn',
-      })
-      quickActions.push(returnToSenderBtn)
-    }
-
     let confirmBtn = null
 
     const cancelBtn = new Button('Cancel', {
       onClickHandler: () => {
         currentPackage = null
-        currentOrigin = null
         renderWaiting()
       },
       class: 'posthub__scan-btn',
@@ -366,7 +333,6 @@ export async function createRerouteRoute(config, ctx) {
 
           loading.success(`${pkg.Title} rerouted to ${destination}`)
           currentPackage = null
-          currentOrigin = null
           renderConfirmation(pkg.Title, destination)
         } catch (err) {
           console.error('[reroute] failed to reroute mail', err)
@@ -389,15 +355,12 @@ export async function createRerouteRoute(config, ctx) {
       class: 'posthub__update-all-btn',
     })
 
-    const formChildren = [summaryHeader]
-    if (quickActions.length > 0) {
-      formChildren.push(new Container(quickActions, { class: 'posthub__bulk-bar posthub__reroute-quick-actions' }))
-    }
-    formChildren.push(
+    const formChildren = [
+      summaryHeader,
       new FieldLabel('New Destination Office', destinationComboBox),
       new FieldLabel('Reason', reasonTextArea, { tooltip: TOOLTIPS.reroute.reason(REASON_MAX_LENGTH) }),
       new Container([cancelBtn, confirmBtn], { class: 'posthub__bulk-bar' }),
-    )
+    ]
 
     workspaceContainer.children = [new Container(formChildren, { class: 'posthub__confirmation' })]
   }

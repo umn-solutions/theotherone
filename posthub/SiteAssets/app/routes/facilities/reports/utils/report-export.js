@@ -22,15 +22,13 @@ export const formatDateTime = (iso) => {
 }
 
 /**
- * Report info + KPI comparison sheet.
+ * Report info + KPI sheet for the selected month.
  * @param {Array<[string, string]>} info  Leading [label, value] rows (report, month, filter...).
- * @param {Array<{ label: string, cur: number|string, prev: number|string }>} metrics
+ * @param {Array<[string, number|string]>} metrics  [label, value] rows.
  */
 export function kpiSheetRows(info, metrics) {
-  const rows = info.map(([label, value]) => ({ Metric: label, 'Selected month': value, 'Previous month': '' }))
-  rows.push({ Metric: '', 'Selected month': '', 'Previous month': '' })
-  for (const m of metrics) rows.push({ Metric: m.label, 'Selected month': m.cur, 'Previous month': m.prev })
-  return rows
+  const toRow = ([label, value]) => ({ Metric: label, Value: value })
+  return [...info.map(toRow), toRow(['', '']), ...metrics.map(toRow)]
 }
 
 /** Cross-tab matrix as rows: first column = row label, one column per col, plus a row total. */
