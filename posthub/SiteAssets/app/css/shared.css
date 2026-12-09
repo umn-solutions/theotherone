@@ -569,6 +569,11 @@
    =================================== */
 
 .posthub__scan-btn {
+  /* SPARC buttons are a fixed 25ch; with this padding longer labels
+     ("Scan Smart Card") wrapped. Grow to the label, never below 25ch. */
+  width: auto;
+  min-width: 25ch;
+  white-space: nowrap;
   padding: 1rem 3rem;
   font-size: var(--font-size-300);
   font-weight: var(--font-weight-semibold);
